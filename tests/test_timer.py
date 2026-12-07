@@ -119,7 +119,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(cm19_packet("A", None, "dim"), bytes.fromhex("20609F9867"))
         from x10timer.cm19a import RADIO_SETUP
         self.assertTrue(RADIO_SETUP)
-        self.assertTrue(all(packet[0] != 0x20 for packet in RADIO_SETUP))
+        radio = [packet for packet in RADIO_SETUP if packet[0] == 0x20]
+        self.assertEqual(radio, [bytes((0x20, 0x60, 0x9F, 0x00, 0xFF))])
 
 
 class SunTests(unittest.TestCase):

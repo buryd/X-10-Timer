@@ -20,8 +20,8 @@ PRODUCT_ID = 0x0002
 WRITE_ENDPOINT = 0x02
 READ_ENDPOINT = 0x81
 
-# The CM19A's radio chip stays quiet until these register writes. They are
-# the setup mochad uses, minus the one 0x20 frame in that list (P16 ON).
+# Register writes the CM19A needs before it will key the radio, in the
+# mochad order. The 0x20 frame is A1 ON so the red light blinks on connect.
 RADIO_SETUP = (
     bytes((0x80, 0x05, 0x1B, 0x14, 0x28, 0x20, 0x24, 0x29)),
     bytes((0x83, 0x03)),
@@ -29,6 +29,7 @@ RADIO_SETUP = (
     bytes((0x80, 0x01, 0x00, 0x14, 0x20, 0x24, 0x28, 0x29)),
     bytes((0x83, 0x02, 0x0F)),
     bytes((0x83, 0x37, 0x02, 0x60, 0x00, 0x00, 0x00, 0x00)),
+    bytes((0x20, 0x60, 0x9F, 0x00, 0xFF)),
     bytes((0x80, 0x05, 0x01, 0x14, 0x20, 0x24, 0x28, 0x29)),
 )
 
@@ -42,44 +43,37 @@ class CM19A:
     def __init__(self, device):
         self.dev = device
         for payload in RADIO_SETUP:
-            self._write(payload)
+            # The 0x20 frame is the one that should blink the red light.
+            self._exchange(payload, expect_reply=payload[:1] == b"\x20")
+            time.sleep(0.05)
 
     def send(self, house: str, unit: int | None, function: str, steps: int = 0) -> None:
         count = 1
-        # One radio burst is easy for the RR501 to miss. ON often gets
-        # through and OFF does not, so each on/off goes out three times.
         bursts = 1 if function in ("dim", "bright") else 3
         if function in ("dim", "bright"):
             count = max(1, min(22, int(steps or 1)))
         packet = cm19_packet(house, unit, function)
         for index in range(count):
             for burst in range(bursts):
-                self._write(packet)
+                self._exchange(packet, expect_reply=True)
                 if burst + 1 < bursts:
-                    time.sleep(0.5)
+                    time.sleep(0.4)
             if index + 1 < count:
                 time.sleep(0.3)
 
-    def _write(self, payload: bytes) -> None:
-        self._drain()
+    def _exchange(self, payload: bytes, expect_reply: bool) -> None:
         written = self.dev.write(WRITE_ENDPOINT, payload, timeout=1000)
+        reply = b""
+        error = ""
+        try:
+            reply = bytes(self.dev.read(READ_ENDPOINT, 8, timeout=1000))
+        except Exception as exc:
+            error = str(exc)
+        _trace(f"out={payload.hex()} written={written} in={reply.hex() or '-'} {error}".rstrip())
         if written != len(payload):
             raise IOError(f"CM19A took {written} of {len(payload)} bytes")
-        # The stick answers 0xFF when it has finished the radio burst.
-        # The next command is dropped if that answer is still unread.
-        self._wait_ack()
-
-    def _drain(self) -> None:
-        try:
-            self.dev.read(READ_ENDPOINT, 8, timeout=50)
-        except Exception:
-            pass
-
-    def _wait_ack(self) -> None:
-        try:
-            self.dev.read(READ_ENDPOINT, 8, timeout=1000)
-        except Exception:
-            pass
+        if expect_reply and (not reply or reply[0] != 0xFF):
+            raise IOError(f"CM19A did not transmit (reply {reply.hex() or 'none'})")
 
     def poll(self) -> list[str]:
         return []
@@ -93,6 +87,17 @@ class CM19A:
 
     def set_clock(self, house: str = "A") -> bool:
         return True
+
+
+def _trace(message: str) -> None:
+    try:
+        import os
+        folder = os.path.join(os.environ.get("APPDATA", ""), "X10ShackTimer")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "cm19-trace.log"), "a", encoding="ascii") as handle:
+            handle.write(time.strftime("%H:%M:%S ") + message + "\n")
+    except Exception:
+        pass
 
 
 def open_cm19a() -> CM19A:
