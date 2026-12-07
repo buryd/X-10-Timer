@@ -1,0 +1,8 @@
+CM19A WinUSB install
+07:32:23 started
+07:32:24 zadig pid 17724
+07:32:25 window open
+07:32:26 seen count=1 vid=0BC7 pid=0002 target='WinUSB (v6.1.7600.16385)' device='USB Transceiver'
+07:32:26 clicking Install Driver
+07:32:30 result success
+07:32:31 finished

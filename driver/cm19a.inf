@@ -1,0 +1,33 @@
+; WinUSB function driver for the X10 CM19A (USB VID 0BC7 PID 0002).
+; The stick ships with no Windows driver. This binds the inbox WinUSB driver.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = USBDevice
+ClassGuid   = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider    = %ManufacturerName%
+DriverVer   = 12/06/2026,1.0.0.0
+
+[Manufacturer]
+%ManufacturerName% = Devices,NTamd64
+
+[Devices.NTamd64]
+%DeviceName% = USB_Install, USB\VID_0BC7&PID_0002
+
+[USB_Install]
+Include = winusb.inf
+Needs   = WINUSB.NT
+
+[USB_Install.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+
+[USB_Install.HW]
+AddReg = Dev_AddReg
+
+[Dev_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x10000,"{9f543223-cede-4fa3-b1c4-9e6c5c1a1b6a}"
+
+[Strings]
+ManufacturerName = "X10"
+DeviceName = "X10 CM19A USB Transceiver"
