@@ -48,6 +48,7 @@ class Engine:
         self.fired: set[tuple[str, object]] = set()
         self._skip_logged: set[tuple[str, object]] = set()
         self._fail_logged: dict[tuple, float] = {}
+        self._remote_at = 0.0
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -75,6 +76,7 @@ class Engine:
             try:
                 self._ensure()
                 self._drain_queue()
+                self._drain_remote()
                 if self.iface is not None:
                     for note in self.iface.poll():
                         self.on_log(note)
@@ -140,6 +142,31 @@ class Engine:
                 _, house, unit, function, steps, prefix = item
                 self._send_and_log(house, unit, function, steps, prefix)
 
+    def _drain_remote(self) -> None:
+        """On and Off pressed on the status board on another PC."""
+        now = time.monotonic()
+        if now < self._remote_at:
+            return
+        self._remote_at = now + 1.0
+        try:
+            commands = self.store.take_remote_commands()
+        except Exception as exc:
+            self._log_fail(("remote",), f"Status board command was not read: {exc}")
+            return
+        for command in commands:
+            house = command["house"]
+            unit = int(command["unit"])
+            function = command["function"]
+            name = command["name"] or f"{house}{unit}"
+            label = FUNCTION_LABELS.get(function, function)
+            self._send_and_log(
+                house,
+                unit,
+                function,
+                0,
+                f"Sent {label} {name} ({house}{unit}) from the status board",
+            )
+
     def _run_due(self) -> None:
         now = self.now_fn()
         data = self.store.snapshot()
@@ -186,9 +213,15 @@ class Engine:
                 self._retry_at = time.monotonic() + 5.0
                 break
             if attempt < repeats:
-                time.sleep(0.5)
+                # The CM19A answers as soon as it accepts the USB bytes.
+                # The RR501 is still copying that command onto the power
+                # line for about a second, so a closer repeat cancels OFF.
+                pause = 2.0 if getattr(self.iface, "kind", "") == "cm19a" else 0.5
+                time.sleep(pause)
         if sent and success_message:
             self.on_log(success_message)
+        if sent and self.store.set_power(house, unit, function):
+            self.on_change()
         return sent
 
     def _log_fail(self, key, message: str) -> None:

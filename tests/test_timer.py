@@ -120,7 +120,7 @@ class ProtocolTests(unittest.TestCase):
         from x10timer.cm19a import RADIO_SETUP
         self.assertTrue(RADIO_SETUP)
         radio = [packet for packet in RADIO_SETUP if packet[0] == 0x20]
-        self.assertEqual(radio, [bytes((0x20, 0x60, 0x9F, 0x00, 0xFF))])
+        self.assertEqual(radio, [bytes((0x20, 0x34, 0xCB, 0x58, 0xA7))])
 
 
 class SunTests(unittest.TestCase):
@@ -271,6 +271,52 @@ class ScheduleTests(unittest.TestCase):
         engine.iface = Fake()
         self.assertTrue(engine._send_and_log("A", 1, "off", 0, "Sent OFF A1"))
         self.assertEqual(sent, ["off", "off"])
+        self.assertEqual(self.store.devices()[0]["power"], "off")
+
+    def test_lamp_follows_on_off_and_keeps_it_when_renamed(self):
+        self.assertTrue(self.store.set_power("A", 1, "on"))
+        self.assertEqual(self.store.devices()[0]["power"], "on")
+        self.store.upsert_device(dict(self.device))
+        self.assertEqual(self.store.devices()[0]["power"], "on")
+        self.assertTrue(self.store.set_power("A", None, "all_units_off"))
+        self.assertEqual(self.store.devices()[0]["power"], "off")
+        self.assertFalse(self.store.set_power("B", 1, "on"))
+
+    def test_status_board_commands_reach_the_timer(self):
+        self.store.enqueue_remote("A", 1, "on", "Bench lights")
+        self.store.enqueue_remote("A", 1, "off", "Bench lights")
+        waiting = self.store.take_remote_commands()
+        self.assertEqual([item["function"] for item in waiting], ["on", "off"])
+        self.assertEqual(self.store.take_remote_commands(), [])
+
+        sent = []
+
+        class Fake:
+            live = True
+
+            def send(self, house, unit, function, steps=0):
+                sent.append((house, unit, function))
+
+            def close(self):
+                pass
+
+        logs = []
+        engine = Engine(self.store, on_log=logs.append)
+        engine.iface = Fake()
+        self.store.enqueue_remote("A", 1, "on", "Bench lights")
+        engine._remote_at = 0
+        engine._drain_remote()
+        self.assertEqual(sent, [("A", 1, "on")])
+        self.assertEqual(self.store.devices()[0]["power"], "on")
+        self.assertTrue(any("status board" in line for line in logs))
+        self.assertEqual(self.store.remote_pending(), [])
+
+    def test_fresh_read_matches_the_saved_schedule(self):
+        from x10timer.store import read_shared
+        text = read_shared(self.store.path)
+        self.assertIn("Bench lights", text)
+        self.store.load(fresh=True)
+        self.assertEqual(self.store.devices()[0]["name"], "Bench lights")
 
 
 class WindowTests(unittest.TestCase):
@@ -294,9 +340,29 @@ class WindowTests(unittest.TestCase):
             app.root.update()
             self.assertIn("nothing scheduled", app.next_var.get())
             app.store.upsert_device({"name": "Porch", "house": "B", "unit": 3})
+            app.store.set_power("B", 3, "on")
             app.refresh()
             self.assertEqual(app.device_list.size(), 1)
             self.assertIn("Porch", app.device_list.get(0))
+            self.assertEqual(app._lamp_rows, [("Porch", "on")])
+
+            from x10timer.remoteboard import Board
+
+            board = Board(os.path.dirname(path))
+            board.apply_snapshot(
+                [{"id": "1", "name": "Porch", "house": "B", "unit": 3, "power": "on"}],
+                [],
+                "",
+            )
+            board.root.update()
+            self.assertEqual(board._rows, [("Porch", "on")])
+            self.assertEqual(board.status_var.get(), "Shack timer")
+            import time
+            porch_off = [{"id": "1", "name": "Porch", "house": "B", "unit": 3, "power": "off"}]
+            board._shown[("B", 3)] = ("on", time.monotonic())
+            board.apply_snapshot(porch_off, [], "")
+            self.assertEqual(board._rows, [("Porch", "on")])
+            board.shutdown()
 
             from x10timer.app import DeviceDialog
 
@@ -317,6 +383,73 @@ class WindowTests(unittest.TestCase):
             if app is not None:
                 app.shutdown()
                 app.root.destroy()
+
+
+class PhoneTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.store = Store(os.path.join(self.directory.name, "schedule.json"))
+        self.store.upsert_device({"name": "Porch", "house": "B", "unit": 3})
+        self.store.set_power("B", 3, "on")
+        from x10timer.phoneserver import start_phone_server
+        self.hub = start_phone_server(self.directory.name, tunnel=False, port=0)
+
+    def tearDown(self):
+        self.hub.shutdown()
+        self.directory.cleanup()
+
+    def _request(self, method, path, body=None, cookie=False):
+        import json
+        import urllib.error
+        import urllib.request
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.hub.port}{path}",
+            data=data,
+            method=method,
+            headers={"Content-Type": "application/json"},
+        )
+        if cookie:
+            request.add_header("Cookie", "x10phone=" + self.hub.token)
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                raw = response.read().decode("utf-8")
+                return response.status, json.loads(raw) if raw.startswith("{") else raw
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8")
+            try:
+                payload = json.loads(raw) if raw.startswith("{") else raw
+            except json.JSONDecodeError:
+                payload = raw
+            return exc.code, payload
+
+    def test_phone_page_requires_the_code_before_it_sends(self):
+        status, page = self._request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("X10 Timer", page)
+        self.assertNotIn(self.hub.token, page)
+
+        status, payload = self._request("GET", "/api/status")
+        self.assertEqual(status, 401)
+
+        status, payload = self._request("POST", "/api/login", {"token": "nope"})
+        self.assertEqual(status, 401)
+
+        status, payload = self._request("POST", "/api/login", {"token": self.hub.token})
+        self.assertEqual(status, 200)
+
+        status, payload = self._request("GET", "/api/status", cookie=True)
+        self.assertEqual(payload["devices"][0]["name"], "Porch")
+        self.assertEqual(payload["devices"][0]["power"], "on")
+
+        status, payload = self._request("POST", "/api/command", {"house": "B", "unit": 3, "function": "off"}, cookie=True)
+        self.assertEqual(status, 200)
+        waiting = self.store.take_remote_commands()
+        self.assertEqual(waiting[0]["function"], "off")
+        self.assertEqual(waiting[0]["name"], "Porch")
+
+        status, payload = self._request("POST", "/api/command", {"house": "C", "unit": 1, "function": "on"}, cookie=True)
+        self.assertEqual(status, 400)
 
 
 if __name__ == "__main__":

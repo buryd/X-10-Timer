@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import queue
+import re
 import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, ttk
@@ -25,6 +26,17 @@ from x10timer.store import Store
 from x10timer.winutil import already_running, set_keep_awake, set_run_at_logon
 
 DIM_STEPS = 3
+
+# Log lines written when a command actually went out.
+_UNIT_SENT = re.compile(r"Sent (ON|OFF) .+ \(([A-P])(\d+)\)")
+_HOUSE_SENT = re.compile(r"Manual (ALL LIGHTS ON|ALL LIGHTS OFF|ALL UNITS OFF) ([A-P])\b")
+_POWER_WORD = {
+    "ON": "on",
+    "OFF": "off",
+    "ALL LIGHTS ON": "all_lights_on",
+    "ALL LIGHTS OFF": "all_lights_off",
+    "ALL UNITS OFF": "all_units_off",
+}
 
 HELP = """\
 The MT14A is a clock and a powerline transmitter in one box. This PC replaces
@@ -76,7 +88,9 @@ class App:
         self.log_path = os.path.splitext(self.store.path)[0] + ".log"
         self._ports: list[tuple[str, str]] = []
         self._devices: list[dict] = []
+        self._lamp_rows: list[tuple[str, str | None]] = []
         self._closed = False
+        self._recall_power()
 
         self.root = tk.Tk()
         self.root.title("X10 Shack Timer")
@@ -127,6 +141,9 @@ class App:
             header,
             text="Replacement for the MT14A. The schedule lives on this PC and goes out over a CM11A, CM12U, or CM19A.",
         ).pack(anchor="w")
+        self.lamp_bar = ttk.Frame(header)
+        self.lamp_bar.pack(anchor="w", pady=(8, 2))
+        self._lamp_rows = []
 
         book = ttk.Notebook(self.root)
         book.pack(side="top", fill="both", expand=True, padx=8, pady=8)
@@ -378,6 +395,62 @@ class App:
             )
         if chosen and self.tree.exists(chosen[0]):
             self.tree.selection_set(chosen[0])
+        self._draw_lamps()
+
+    def _panel_bg(self) -> str:
+        bg = ttk.Style().lookup("TFrame", "background")
+        return bg or self.root.cget("bg")
+
+    def _draw_lamps(self) -> None:
+        """One lamp per module. Bright means the last command this timer sent was On."""
+        for child in self.lamp_bar.winfo_children():
+            child.destroy()
+        self._lamp_rows = []
+        bg = self._panel_bg()
+        if not self._devices:
+            ttk.Label(self.lamp_bar, text="Lights: add a module").pack(side="left")
+            return
+        ttk.Label(self.lamp_bar, text="Lights").pack(side="left", padx=(0, 8))
+        for device in self._devices:
+            power = device.get("power")
+            if power == "on":
+                fill, word, word_color = "#f0c000", "ON", "#8a6400"
+            elif power == "off":
+                fill, word, word_color = "#4e4e4e", "OFF", "#555555"
+            else:
+                fill, word, word_color = "#c8c8c8", "", "#666666"
+            self._lamp_rows.append((device["name"], power if power in ("on", "off") else None))
+            holder = tk.Frame(self.lamp_bar, bg=bg)
+            holder.pack(side="left", padx=(0, 16))
+            lamp = tk.Canvas(holder, width=22, height=22, highlightthickness=0, bg=bg)
+            lamp.pack(side="left")
+            lamp.create_oval(2, 2, 20, 20, fill=fill, outline="#222222")
+            tk.Label(holder, text=device["name"], bg=bg, font=("Segoe UI", 10)).pack(side="left", padx=(6, 0))
+            if word:
+                tk.Label(holder, text=word, bg=bg, fg=word_color, font=("Segoe UI", 10, "bold")).pack(side="left", padx=(4, 0))
+
+    def _recall_power(self) -> None:
+        """The modules do not report back. The log is the last On or Off this PC sent."""
+        if not os.path.exists(self.log_path):
+            return
+        try:
+            with open(self.log_path, "r", encoding="utf-8", errors="replace") as handle:
+                lines = handle.readlines()
+        except OSError:
+            return
+        commands = []
+        for line in lines:
+            unit_match = _UNIT_SENT.search(line)
+            if unit_match:
+                word, house, unit = unit_match.groups()
+                commands.append((house, int(unit), _POWER_WORD[word]))
+                continue
+            house_match = _HOUSE_SENT.search(line)
+            if house_match:
+                word, house = house_match.groups()
+                commands.append((house, None, _POWER_WORD[word]))
+        if commands:
+            self.store.replay_commands(commands)
 
     def add_device(self) -> None:
         result = DeviceDialog(self.root, None).result
@@ -958,6 +1031,15 @@ def main() -> None:
         root.destroy()
         return
     app = App()
+    try:
+        from x10timer.phoneserver import start_phone_server
+        start_phone_server(
+            os.path.dirname(app.store.path),
+            tunnel=True,
+            on_log=lambda line: app.ui_queue.put(("log", line)),
+        )
+    except Exception as exc:
+        app._log(f"Phone app did not start: {exc}")
     app.root.mainloop()
 
 

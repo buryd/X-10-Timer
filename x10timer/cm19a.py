@@ -21,7 +21,8 @@ WRITE_ENDPOINT = 0x02
 READ_ENDPOINT = 0x81
 
 # Register writes the CM19A needs before it will key the radio, in the
-# mochad order. The 0x20 frame is A1 ON so the red light blinks on connect.
+# mochad order. The 0x20 frame is P16 ON, which arms the transmitter
+# without turning on house-code A.
 RADIO_SETUP = (
     bytes((0x80, 0x05, 0x1B, 0x14, 0x28, 0x20, 0x24, 0x29)),
     bytes((0x83, 0x03)),
@@ -29,7 +30,7 @@ RADIO_SETUP = (
     bytes((0x80, 0x01, 0x00, 0x14, 0x20, 0x24, 0x28, 0x29)),
     bytes((0x83, 0x02, 0x0F)),
     bytes((0x83, 0x37, 0x02, 0x60, 0x00, 0x00, 0x00, 0x00)),
-    bytes((0x20, 0x60, 0x9F, 0x00, 0xFF)),
+    bytes((0x20, 0x34, 0xCB, 0x58, 0xA7)),
     bytes((0x80, 0x05, 0x01, 0x14, 0x20, 0x24, 0x28, 0x29)),
 )
 
@@ -48,18 +49,18 @@ class CM19A:
             time.sleep(0.05)
 
     def send(self, house: str, unit: int | None, function: str, steps: int = 0) -> None:
+        # One USB write. The stick already repeats the 310 MHz frame the
+        # way a handheld remote does. A second write while that is still
+        # going out makes the RR501 restart the power-line command, and
+        # OFF is the one that gets dropped.
         count = 1
-        bursts = 1 if function in ("dim", "bright") else 3
         if function in ("dim", "bright"):
             count = max(1, min(22, int(steps or 1)))
         packet = cm19_packet(house, unit, function)
         for index in range(count):
-            for burst in range(bursts):
-                self._exchange(packet, expect_reply=True)
-                if burst + 1 < bursts:
-                    time.sleep(0.4)
+            self._exchange(packet, expect_reply=True)
             if index + 1 < count:
-                time.sleep(0.3)
+                time.sleep(0.5)
 
     def _exchange(self, payload: bytes, expect_reply: bool) -> None:
         written = self.dev.write(WRITE_ENDPOINT, payload, timeout=1000)
