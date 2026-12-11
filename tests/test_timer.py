@@ -357,6 +357,7 @@ class WindowTests(unittest.TestCase):
             board.root.update()
             self.assertEqual(board._rows, [("Porch", "on")])
             self.assertEqual(board.status_var.get(), "Shack timer")
+            self.assertGreaterEqual(board.root.winfo_width(), board.rows.winfo_reqwidth())
             import time
             porch_off = [{"id": "1", "name": "Porch", "house": "B", "unit": 3, "power": "off"}]
             board._shown[("B", 3)] = ("on", time.monotonic())

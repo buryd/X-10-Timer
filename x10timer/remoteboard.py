@@ -37,7 +37,7 @@ class Board:
         self._stop = threading.Event()
         self._rows: list[tuple[str, str | None]] = []
         self._signature = None
-        self._placed = False
+        self._geom = ""
         self._sending: set[tuple] = set()
         self._shown: dict[tuple, tuple[str, float]] = {}
         self._last = None
@@ -49,13 +49,14 @@ class Board:
         self.root.attributes("-topmost", True)
         self.root.protocol("WM_DELETE_WINDOW", self.shutdown)
 
-        outer = ttk.Frame(self.root, padding=(10, 8, 10, 8))
-        outer.pack(fill="both", expand=True)
-        ttk.Label(outer, text="X10 Timer", font=("Segoe UI", 12, "bold")).pack(anchor="w")
-        self.rows = ttk.Frame(outer)
+        self.outer = ttk.Frame(self.root, padding=(12, 8, 16, 10))
+        self.outer.pack(fill="both", expand=True)
+        ttk.Label(self.outer, text="X10 Timer", font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        self.rows = ttk.Frame(self.outer)
         self.rows.pack(anchor="w", pady=(8, 4))
         self.status_var = tk.StringVar(value="Looking for the shack timer…")
-        ttk.Label(outer, textvariable=self.status_var).pack(anchor="w")
+        self.status_label = ttk.Label(self.outer, textvariable=self.status_var)
+        self.status_label.pack(anchor="w")
 
         self._thread = threading.Thread(target=self._poll, name="x10-status-board", daemon=True)
         self._thread.start()
@@ -187,7 +188,7 @@ class Board:
             if word:
                 tk.Label(holder, text=word, bg=bg, fg=word_color, font=("Segoe UI", 10, "bold")).pack(side="left", padx=(0, 8))
             ttk.Button(holder, text="ON", width=6, command=lambda d=device: self._press(d, "on")).pack(side="left")
-            ttk.Button(holder, text="OFF", width=6, command=lambda d=device: self._press(d, "off")).pack(side="left", padx=(4, 0))
+            ttk.Button(holder, text="OFF", width=6, command=lambda d=device: self._press(d, "off")).pack(side="left", padx=(6, 4))
 
     def _press(self, device: dict, function: str) -> None:
         house = device["house"]
@@ -207,14 +208,25 @@ class Board:
         threading.Thread(target=work, name="x10-status-send", daemon=True).start()
 
     def _place(self) -> None:
+        """Size the window to the buttons, and keep its right edge on the screen.
+
+        The first look only has the title. Locking that width clips Off once
+        the module row appears, because Off is the last thing on the right.
+        """
         self.root.update_idletasks()
-        if self._placed:
-            return
-        width = max(320, self.root.winfo_reqwidth())
-        height = self.root.winfo_reqheight()
+        content = max(
+            self.rows.winfo_reqwidth(),
+            self.status_label.winfo_reqwidth(),
+            self.outer.winfo_reqwidth(),
+        )
+        width = max(360, content + 8)
+        height = max(self.outer.winfo_reqheight() + 8, self.root.winfo_reqheight())
         screen_w = self.root.winfo_screenwidth()
-        self.root.geometry(f"{width}x{height}+{max(0, screen_w - width - 24)}+48")
-        self._placed = True
+        x = max(0, screen_w - width - 24)
+        spec = f"{width}x{height}+{x}+48"
+        if spec != self._geom:
+            self._geom = spec
+            self.root.geometry(spec)
 
 
 def _dpi() -> None:
